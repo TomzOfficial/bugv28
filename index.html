@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bug Panel with Pairing</title>
+  <style>
+    body { background:#0f0f0f; color:white; font-family:Arial, sans-serif; display:flex; justify-content:center; align-items:center; height:100vh; }
+    .panel { width:400px; background:#1a1a1a; padding:20px; border-radius:12px; box-shadow:0 0 15px rgba(255,0,255,0.6); }
+    h1 { text-align:center; color:#ff00ff; margin-bottom:20px; }
+    input, select, button { width:100%; padding:10px; margin-bottom:12px; border:none; border-radius:8px; outline:none; }
+    input, select { background:#333; color:white; }
+    button { background:#ff00ff; color:white; font-weight:bold; cursor:pointer; }
+    button:hover { background:#d600d6; }
+    .logs { background:#222; padding:10px; height:150px; overflow-y:auto; font-size:14px; border-radius:8px; }
+    .hidden { display:none; }
+  </style>
+</head>
+<body>
+  <div class="panel" id="senderPanel">
+    <h1>🔑 Login Sender</h1>
+    <input type="text" id="senderInput" placeholder="Sender WhatsApp (contoh: 62812...)" />
+    <button id="enterBtn">Masuk</button>
+    <p style="font-size:13px;color:#ccc">Setelah klik Masuk, sistem akan buat <b>pairing code</b>. Kirim kode itu dari nomor yang kamu masukkan ke nomor bot ini via WhatsApp untuk verifikasi.</p>
+    <div id="pairArea" class="hidden">
+      <p><b>Kode Pairing:</b> <span id="pairingCode"></span></p>
+      <p style="font-size:13px;color:#ccc">Kirim kode tersebut lewat WhatsApp dari nomor <span id="pairPhone"></span>. Setelah terkirim dan terverifikasi, panel bug akan aktif.</p>
+    </div>
+  </div>
+
+  <div class="panel hidden" id="bugPanel">
+    <h1>⚡ Bug Panel ⚡</h1>
+    <p id="activeSender"></p>
+    <input type="text" id="target" placeholder="Target (628... tanpa +)" />
+    <select id="bugSelect"></select>
+    <button id="runBtn">Run</button>
+    <div class="logs" id="logs"></div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = io();
+    const enterBtn = document.getElementById('enterBtn');
+    const senderInput = document.getElementById('senderInput');
+    const pairArea = document.getElementById('pairArea');
+    const pairingCodeEl = document.getElementById('pairingCode');
+    const pairPhoneEl = document.getElementById('pairPhone');
+    const senderPanel = document.getElementById('senderPanel');
+    const bugPanel = document.getElementById('bugPanel');
+    const logsEl = document.getElementById('logs');
+    const activeSenderEl = document.getElementById('activeSender');
+    const bugSelect = document.getElementById('bugSelect');
+    const runBtn = document.getElementById('runBtn');
+
+    let currentSender = null;
+    let pairingCode = null;
+
+    function log(msg){ logsEl.innerHTML += msg + '<br>'; logsEl.scrollTop = logsEl.scrollHeight; }
+
+    enterBtn.onclick = async () => {
+      const s = senderInput.value.trim();
+      if(!s) return alert('Isi sender terlebih dulu');
+      currentSender = s.replace(/\D/g,'');
+      // request pairing code from server, include socket id for callback
+      const resp = await fetch('/request-pair', {
+        method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ sender: currentSender, socketId: socket.id })
+      });
+      const j = await resp.json();
+      if(!j.ok) return alert('Gagal generate pairing: ' + (j.error||'?'));
+      pairingCode = j.code;
+      pairingCodeEl.textContent = pairingCode;
+      pairPhoneEl.textContent = currentSender;
+      pairArea.classList.remove('hidden');
+      log('🔐 Pairing code dibuat: ' + pairingCode);
+      // poll pair status every 2s until paired
+      const poll = setInterval(async ()=>{
+        const s = await fetch('/pair-status/' + currentSender).then(r=>r.json()).catch(()=>null);
+        if(s && s.paired){
+          clearInterval(poll);
+          onPaired();
+        }
+      }, 2000);
+    };
+
+    socket.on('paired', (d) => {
+      if(d && d.sender && currentSender === d.sender){
+        onPaired();
+      }
+    });
+
+    function onPaired(){
+      log('✅ Sender terverifikasi & paired: ' + currentSender);
+      senderPanel.classList.add('hidden');
+      bugPanel.classList.remove('hidden');
+      activeSenderEl.textContent = '👤 Active Sender: ' + currentSender;
+      loadBugs();
+    }
+
+    async function loadBugs(){
+      const r = await fetch('/bugs').then(r=>r.json()).catch(()=>({bugs:[]}));
+      bugSelect.innerHTML = '';
+      (r.bugs||[]).forEach(b=>{ const o = document.createElement('option'); o.value = b; o.textContent = b; bugSelect.appendChild(o); });
+    }
+
+    runBtn.onclick = async ()=>{
+      const target = document.getElementById('target').value.trim();
+      const bugName = bugSelect.value;
+      if(!target) return alert('Isi target');
+      log('▶ Mengirim ' + bugName + ' ke ' + target);
+      const r = await fetch('/send-bug', {
+        method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ sender: currentSender, bugName, target, payload:{} })
+      }).then(r=>r.json()).catch(e=>({ok:false,error:e.message}));
+      log(JSON.stringify(r));
+    };
+
+    socket.on('log', d => { log(`[${d.sender||'sys'}] ${d.msg}`); });
+  </script>
+</body>
+</html>
